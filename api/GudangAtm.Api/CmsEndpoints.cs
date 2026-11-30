@@ -228,7 +228,8 @@ ORDER BY LogTime DESC", new { objType, docEntry, bplId = u.BplId() }));
                 var group = Group(h.ObjType, h.TrxCode);
                 if (!AllowedTrx(group, h.IsTitipan).Contains(h.TrxCode)) errors.Add($"TrxCode {h.TrxCode} belum dipilah dengan benar");
                 // PT: di header, atau per baris (SPMB: krani memilih PT per baris, boleh campur)
-                if (string.IsNullOrWhiteSpace(h.PtCode))
+                // barang titipan milik customer: tanpa PT
+                if (string.IsNullOrWhiteSpace(h.PtCode) && !h.IsTitipan)
                     foreach (var l in lines.Where(l => string.IsNullOrWhiteSpace(l.PtCode))) errors.Add($"Baris {l.LineNum + 1} ({l.ItemCode}) belum punya PT");
                 if (lines.Count == 0) errors.Add("Dokumen tanpa baris");
                 foreach (var l in lines.Where(l => string.IsNullOrWhiteSpace(l.KodeRuangan))) errors.Add($"Baris {l.LineNum + 1} ({l.ItemCode}) belum punya ruangan");

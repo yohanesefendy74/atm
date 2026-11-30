@@ -107,7 +107,8 @@ ORDER BY h.DocEntry DESC";
     public const string DocHeader = @"
 SELECT  h.ObjType AS objType, h.DocEntry AS docEntry, h.DocDate AS docDate, h.TrxCode AS trxCode,
         h.WhsCode AS whsCode, h.VehicleNo AS noMobil, h.ContainerNo AS containerNo,
-        h.U_IDU_Kode_PT AS ptCode, p.PrcName AS ptName, h.DocStatus AS docStatus
+        h.U_IDU_Kode_PT AS ptCode, p.PrcName AS ptName, h.DocStatus AS docStatus,
+        (SELECT TOP 1 c.CardName FROM OCRD c WHERE c.CardCode = h.cardcode) AS cardName
 FROM    OKRN h
 LEFT JOIN OPRC p ON p.PrcCode = h.U_IDU_Kode_PT
 WHERE   h.ObjType = @objType AND h.DocEntry = @docEntry AND h.BPLId = @bplId

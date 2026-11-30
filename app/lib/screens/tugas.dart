@@ -267,6 +267,23 @@ class _TugasDetailState extends State<TugasDetail> {
     }
   }
 
+  /// SPBB titipan: item tidak ada di rencana, krani menambah item yang diterima
+  bool get _tt => _h?['jenis'] == 'SPBB' && _h?['baseType'] == 'TT';
+  int _baruSeq = 0;
+
+  Future<void> _tambahItemTitipan() async {
+    final it = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => const _CariItemDialog());
+    if (it == null || !mounted) return;
+    final ada = _lines.where((l) => l['itemCode'] == it['itemCode']).toList();
+    final k = ada.isNotEmpty ? toI(ada.first['planLine']) : -(++_baruSeq);
+    setState(() {
+      if (ada.isEmpty) {
+        _lines.add({'planLine': k, 'itemCode': it['itemCode'], 'dscription': it['itemName'], 'qtyPlan': 0, 'qtyDone': 0, 'qtyOutstanding': 0, 'baru': true});
+      }
+      _entries.add(_Entry(k, _h!['kodeRuangan']?.toString(), tambahan: ada.isNotEmpty));
+    });
+  }
+
   Future<void> _simpan() async {
     final spbb = _h?['jenis'] == 'SPBB';
     final items = <Map<String, dynamic>>[];
@@ -276,7 +293,8 @@ class _TugasDetailState extends State<TugasDetail> {
       if (!spbb && (e.pt ?? '').isEmpty) return showError(context, 'Pilih sumber stok (atau scan QR palet) untuk setiap baris yang diisi');
       if (!spbb && _h?['titipan'] != true && (e.bl ?? '').isEmpty) return showError(context, 'Pilih sumber stok ber-BL untuk setiap baris yang diisi');
       items.add({
-        'planLine': e.planLine,
+        'planLine': e.planLine < 0 ? 0 : e.planLine,
+        'itemCode': e.planLine < 0 ? _lines.firstWhere((l) => toI(l['planLine']) == e.planLine)['itemCode'] : null,
         'qty': q,
         'qty2': double.tryParse(e.sak.text.replaceAll(',', '.')) ?? 0,
         'qtyPalet': double.tryParse(e.pal.text.replaceAll(',', '.')) ?? 0,
@@ -286,7 +304,7 @@ class _TugasDetailState extends State<TugasDetail> {
         'noLot': spbb ? null : e.lot,
       });
     }
-    final kunci = items.map((i) => '${i['planLine']}|${i['kodeRuangan'] ?? ''}|${i['ptCode'] ?? ''}|${i['noBL'] ?? ''}|${i['noLot'] ?? ''}').toList();
+    final kunci = items.map((i) => '${i['planLine']}|${i['itemCode'] ?? ''}|${i['kodeRuangan'] ?? ''}|${i['ptCode'] ?? ''}|${i['noBL'] ?? ''}|${i['noLot'] ?? ''}').toList();
     if (kunci.toSet().length != kunci.length) {
       return showError(context, spbb ? 'Item yang sama dipecah ke ruangan yang sama · pilih ruangan berbeda atau gabungkan qty' : 'Ada baris dobel (item, ruangan & sumber stok sama) · gabungkan qty');
     }
@@ -314,7 +332,7 @@ class _TugasDetailState extends State<TugasDetail> {
         e.sak.clear();
         e.pal.clear();
       }
-      _entries.removeWhere((e) => e.tambahan);
+      _entries.removeWhere((e) => e.tambahan || e.planLine < 0);
       _mobilBeda = false;
       _nmAktual.clear();
       _catatan.clear();
@@ -423,6 +441,12 @@ class _TugasDetailState extends State<TugasDetail> {
                   const SizedBox(height: 8),
                   TextField(controller: _catatan, maxLength: 300, decoration: const InputDecoration(labelText: 'Catatan untuk Admin (opsional)')),
                   const SizedBox(height: 12),
+                  if (_tt) ...[
+                    const Hint('SPBB titipan: item tidak ada di rencana. Tambahkan item yang diterima, isi kg, sak, palet & ruangan. Pemilik barang = customer titipan (tanpa PT).'),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(onPressed: _tambahItemTitipan, icon: const Icon(Icons.add), label: const Text('Tambah item diterima')),
+                    const SizedBox(height: 12),
+                  ],
                   for (final l in _lines) _lineCard(l, spbb),
                   if (spbb && _sesiId != null) _samplingCard(),
                 ]),
@@ -482,14 +506,15 @@ class _TugasDetailState extends State<TugasDetail> {
 
   Widget _lineCard(Map<String, dynamic> l, bool spbb) {
     final k = toI(l['planLine']);
-    final sisa = toD(l['qtyOutstanding']);
+    // SPBB titipan: tanpa qty rencana -> tidak dibatasi sisa
+    final sisa = _tt ? double.maxFinite : toD(l['qtyOutstanding']);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Box(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('${l['itemCode']}', style: const TextStyle(fontWeight: FontWeight.w700)),
           Text('${l['dscription'] ?? ''}${l['containerNo'] != null ? ' · ${l['containerNo']}' : ''}', style: const TextStyle(color: C.muted, fontSize: 13)),
-          Text('Rencana ${toD(l['qtyPlan']).toStringAsFixed(0)} · sudah ${toD(l['qtyDone']).toStringAsFixed(0)} · sisa ${sisa.toStringAsFixed(0)} kg', style: const TextStyle(fontSize: 13)),
+          Text(_tt ? 'Sudah diterima ${toD(l['qtyDone']).toStringAsFixed(0)} kg' : 'Rencana ${toD(l['qtyPlan']).toStringAsFixed(0)} · sudah ${toD(l['qtyDone']).toStringAsFixed(0)} · sisa ${sisa.toStringAsFixed(0)} kg', style: const TextStyle(fontSize: 13)),
           const SizedBox(height: 8),
           if (sisa <= 0)
             const Pill('Selesai', bg: C.greenTint, fg: C.greenText)
@@ -643,6 +668,65 @@ class _PaletScreenState extends State<PaletScreen> {
 
 
 /// Satu isian krani untuk satu baris dokumen. SPMB: PT per isian (boleh beberapa PT untuk satu barang).
+/// Cari item (OITM) untuk SPBB titipan.
+class _CariItemDialog extends StatefulWidget {
+  const _CariItemDialog();
+  @override
+  State<_CariItemDialog> createState() => _CariItemDialogState();
+}
+
+class _CariItemDialogState extends State<_CariItemDialog> {
+  final _q = TextEditingController();
+  List<Map<String, dynamic>> _hasil = [];
+  bool _busy = false;
+
+  Future<void> _cari() async {
+    if (_q.text.trim().length < 2) return;
+    setState(() => _busy = true);
+    try {
+      final r = await Api.items(_q.text.trim());
+      if (mounted) setState(() => _hasil = r);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Tambah item diterima'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+            controller: _q,
+            autofocus: true,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _cari(),
+            onChanged: (v) { if (v.trim().length >= 3) _cari(); },
+            decoration: InputDecoration(hintText: 'Ketik kode / nama item', suffixIcon: IconButton(icon: const Icon(Icons.search), onPressed: _cari)),
+          ),
+          if (_busy) const LinearProgressIndicator(minHeight: 2),
+          Flexible(
+            child: ListView(shrinkWrap: true, children: [
+              for (final it in _hasil)
+                ListTile(
+                  dense: true,
+                  title: Text('${it['itemCode']}', style: const TextStyle(fontFamily: mono, fontWeight: FontWeight.w600)),
+                  subtitle: Text('${it['itemName'] ?? ''}'),
+                  onTap: () => Navigator.pop(context, it),
+                ),
+            ]),
+          ),
+        ]),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Batal'))],
+    );
+  }
+}
+
 class _Entry {
   _Entry(this.planLine, this.room, {this.tambahan = false});
   final int planLine;

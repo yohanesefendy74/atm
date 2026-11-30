@@ -5,7 +5,8 @@ using Microsoft.Data.SqlClient;
 
 namespace GudangAtm.Api;
 
-public record TerimaLine(int PlanLine, decimal Qty, decimal Qty2, decimal QtyPalet, string? Brand, string? KodeRuangan, string? PtCode = null, string? NoBL = null, string? NoLot = null);
+public record TerimaLine(int PlanLine, decimal Qty, decimal Qty2, decimal QtyPalet, string? Brand, string? KodeRuangan, string? PtCode = null, string? NoBL = null, string? NoLot = null,
+    string? ItemCode = null);   // SPBB titipan (tanpa item di rencana): PlanLine 0 + ItemCode -> baris rencana dibuat saat diterima
 public record TerimaReq(long? RegId, DateTime? DocDate, List<TerimaLine> Lines, long? SesiId = null, string? NoMobilAktual = null, string? Catatan = null);
 
 /// Krani menyimpan penerimaan (SPBB) / pengiriman (SPMB) terhadap dokumen rencana. Satu simpan = satu OKRN (penerimaan ke-N).
@@ -27,8 +28,8 @@ public static class PlanKraniSave
             await using var tx = (SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
-                var p = await db.QueryFirstOrDefaultAsync<(long PlanId, string PlanNo, string Jenis, string WhsCode, string Status, string? KodeRuangan, bool? Titipan, string? PtCode)?>(
-                    @"SELECT p.PlanId, p.PlanNo, p.Jenis, p.WhsCode, p.Status, p.KodeRuangan, CAST(COALESCE(p.Titipan, rm.Titipan, 0) AS BIT) AS Titipan, p.U_IDU_Kode_PT AS PtCode
+                var p = await db.QueryFirstOrDefaultAsync<(long PlanId, string PlanNo, string Jenis, string WhsCode, string Status, string? KodeRuangan, bool? Titipan, string? PtCode, string BaseType)?>(
+                    @"SELECT p.PlanId, p.PlanNo, p.Jenis, p.WhsCode, p.Status, p.KodeRuangan, CAST(COALESCE(p.Titipan, rm.Titipan, 0) AS BIT) AS Titipan, p.U_IDU_Kode_PT AS PtCode, p.BaseType
                       FROM WHS_Plan p WITH (UPDLOCK) JOIN WHS_PlanKrani k ON k.PlanId = p.PlanId AND k.UserId = @uid
                       LEFT JOIN WHS_MasterRuangan rm ON rm.KodeRuangan = p.KodeRuangan WHERE p.PlanId = @id", new { id, uid = u.UserId() }, tx);
                 if (p is null) return Results.NotFound(new { message = "Dokumen tidak ditemukan atau bukan tugas Anda" });
@@ -61,6 +62,41 @@ public static class PlanKraniSave
                 }
                 else return Bad("Pilih kendaraan yang sedang memuat");
 
+                // SPBB titipan: item tidak ada di rencana -> krani mengisi item; baris rencana dibuat / ditambah qty-nya sesuai yang diterima
+                var tt = pl.Jenis == "SPBB" && pl.BaseType == "TT";
+                if (r.Lines.Any(l => l.PlanLine <= 0) && !tt) return Bad("Item di luar rencana hanya untuk SPBB titipan");
+                if (tt)
+                {
+                    var lotTt = pl.PlanNo["SPBB/".Length..].Replace("/", "");
+                    var ada = (await db.QueryAsync<(int PlanLine, string ItemCode, decimal QtyPlan, decimal QtyDone)>(
+                        "SELECT PlanLine, ItemCode, QtyPlan, QtyDone FROM WHS_Plan1 WITH (UPDLOCK) WHERE PlanId = @id", new { id }, tx)).ToList();
+                    var baru = new List<TerimaLine>();
+                    foreach (var g in r.Lines.GroupBy(l => l.PlanLine > 0 ? ada.FirstOrDefault(a => a.PlanLine == l.PlanLine).ItemCode ?? "" : (l.ItemCode ?? "").Trim().ToUpperInvariant()))
+                    {
+                        var item = g.Key;
+                        if (item == "") return Bad("Pilih item yang diterima");
+                        var name = await db.ExecuteScalarAsync<string?>("SELECT ItemName FROM OITM WHERE ItemCode = @item", new { item }, tx);
+                        if (name is null) return Bad($"Item {item} tidak ada di master item");
+                        var line = ada.FirstOrDefault(a => a.ItemCode == item);
+                        var qty = g.Sum(x => x.Qty);
+                        if (line.ItemCode is null)
+                        {
+                            var no = (ada.Count == 0 ? 0 : ada.Max(a => a.PlanLine)) + 1;
+                            await db.ExecuteAsync(@"INSERT WHS_Plan1 (PlanId, PlanLine, BaseType, BaseDocEntry, BaseLineNum, ItemCode, Dscription, QtyBase, OpenQtyBase, QtyPlan, Qty2Plan, KodeRuangan, NoLot)
+                                VALUES (@id, @no, 'TT', 0, @no, @item, @name, @q, @q, @q, @q2, @room, @lot)",
+                                new { id, no, item, name, q = qty, q2 = g.Sum(x => x.Qty2), room = g.First().KodeRuangan ?? pl.KodeRuangan, lot = lotTt }, tx);
+                            line = (no, item, qty, 0);
+                            ada.Add(line);
+                        }
+                        else if (line.QtyPlan - line.QtyDone < qty)
+                            await db.ExecuteAsync("UPDATE WHS_Plan1 SET QtyPlan = QtyDone + @q, QtyBase = QtyDone + @q, OpenQtyBase = QtyDone + @q WHERE PlanId = @id AND PlanLine = @pl",
+                                new { id, q = qty, pl = line.PlanLine }, tx);
+                        baru.AddRange(g.Select(x => x with { PlanLine = line.PlanLine, ItemCode = item }));
+                    }
+                    r = r with { Lines = baru };
+                    if (r.Lines.GroupBy(l => (l.PlanLine, R: (l.KodeRuangan ?? "").Trim())).Any(x => x.Count() > 1)) return Bad("Item yang sama ke ruangan yang sama dobel · gabungkan qty");
+                }
+
                 var plan1 = (await db.QueryAsync<(int PlanLine, string ItemCode, string? Dscription, string? ContainerNo, string? BrandName, decimal QtyPlan, decimal QtyDone, string? PaletCode, string? KodeRuangan, string? Size, string? Type, string? Crop, string? NoBL, string? NoLot)>(
                     "SELECT PlanLine, ItemCode, Dscription, ContainerNo, BrandName, QtyPlan, QtyDone, PaletCode, KodeRuangan, Size, [Type], Crop, NoBL, NoLot FROM WHS_Plan1 WITH (UPDLOCK) WHERE PlanId = @id", new { id }, tx)).ToDictionary(x => x.PlanLine);
                 foreach (var g in r.Lines.GroupBy(l => l.PlanLine))
@@ -77,9 +113,13 @@ public static class PlanKraniSave
                     {
                         // PT tidak dipilih krani: mengikuti PT stok sumber (dari SPBB / label QR) yang dipilih bersama ruangan & BL
                         var ptc = (l.PtCode ?? "").Trim();
-                        if (ptc == "") return Bad($"{pr.ItemCode}: pilih sumber stok (ruangan, BL & PT) atau scan QR palet");
-                        if (!ptCache.TryGetValue(ptc, out var ok)) ptCache[ptc] = ok = await db.ExecuteScalarAsync<int>(Sql.PtExists, new { ptCode = ptc }, tx) > 0;
-                        if (!ok) return Bad($"PT {ptc} tidak ada di OPRC");
+                        // barang titipan milik customer: stok tanpa PT
+                        if (ptc == "" && pl.Titipan != true) return Bad($"{pr.ItemCode}: pilih sumber stok (ruangan, BL & PT) atau scan QR palet");
+                        if (ptc != "")
+                        {
+                            if (!ptCache.TryGetValue(ptc, out var ok)) ptCache[ptc] = ok = await db.ExecuteScalarAsync<int>(Sql.PtExists, new { ptCode = ptc }, tx) > 0;
+                            if (!ok) return Bad($"PT {ptc} tidak ada di OPRC");
+                        }
                         if (pl.Titipan != true && string.IsNullOrWhiteSpace(l.NoBL)) return Bad($"{pr.ItemCode}: pilih BL sumber stok");
                     }
                     var ruang = l.KodeRuangan ?? pr.KodeRuangan ?? pl.KodeRuangan;
@@ -96,7 +136,7 @@ public static class PlanKraniSave
                 if (pl.Jenis == "SPBB" && string.IsNullOrWhiteSpace(pl.PtCode) == false) { /* PT terisi dari dokumen */ }
 
                 if (pl.Jenis == "SPMB")
-                    foreach (var g in r.Lines.GroupBy(l => (plan1[l.PlanLine].ItemCode, R: (l.KodeRuangan ?? plan1[l.PlanLine].KodeRuangan ?? pl.KodeRuangan ?? "").Trim(), Bl: pl.Titipan == true ? "" : l.NoBL!.Trim(), Pt: l.PtCode!.Trim(), Lot: Helpers.Empty(l.NoLot))))
+                    foreach (var g in r.Lines.GroupBy(l => (plan1[l.PlanLine].ItemCode, R: (l.KodeRuangan ?? plan1[l.PlanLine].KodeRuangan ?? pl.KodeRuangan ?? "").Trim(), Bl: pl.Titipan == true ? "" : l.NoBL!.Trim(), Pt: (l.PtCode ?? "").Trim(), Lot: Helpers.Empty(l.NoLot))))
                     {
                         // Lot (QR) dari sumber stok; aplikasi lama tanpa lot: dicek tanpa memisah lot
                         var stok = await db.ExecuteScalarAsync<decimal?>("SELECT SUM(Kg) FROM WHS_Saldo WHERE WhsCode = @w AND ItemCode = @i AND KodeRuangan = @r AND NoBL = @bl AND Titipan = @t AND PtCode = @pt AND (@lot IS NULL OR NoLot = @lot)",
@@ -150,7 +190,7 @@ public static class PlanKraniSave
                             brand_diubah_oleh = CASE WHEN @brand IS NOT NULL AND ISNULL(@asli, '') <> @brand THEN @uid END,
                             brand_diubah_at = CASE WHEN @brand IS NOT NULL AND ISNULL(@asli, '') <> @brand THEN SYSDATETIME() END
                             WHERE ObjType = @objType AND DocEntry = @docEntry AND LineNum = @lineNum",
-                            new { pl = l.PlanLine, c = pr.ContainerNo, ru = ruang, ptl = pl.Jenis == "SPMB" ? l.PtCode!.Trim() : null, pc = pr.PaletCode, sz = pr.Size, ty = pr.Type, cr = pr.Crop, brand, asli = pr.BrandName, uid = u.UserId(), objType, docEntry, lineNum }, tx);
+                            new { pl = l.PlanLine, c = pr.ContainerNo, ru = ruang, ptl = pl.Jenis == "SPMB" ? Helpers.Empty(l.PtCode?.Trim()) : null, pc = pr.PaletCode, sz = pr.Size, ty = pr.Type, cr = pr.Crop, brand, asli = pr.BrandName, uid = u.UserId(), objType, docEntry, lineNum }, tx);
                         if (brand != pr.BrandName)
                             await db.ExecuteAsync("INSERT WHS_BrandChangeLog (OKRN_DocEntry, LineNum, BrandLama, BrandBaru, ChangedBy) VALUES (@de, @ln, @a, @b, @uid)",
                                 new { de = docEntry, ln = lineNum, a = pr.BrandName, b = brand ?? "", uid = u.UserId() }, tx);
@@ -162,7 +202,8 @@ public static class PlanKraniSave
                     docs.Add(new { objType, docEntry, penerimaanKe = ke });
                 }
                 var sisaTotal = await db.ExecuteScalarAsync<decimal>("SELECT SUM(QtyPlan - QtyDone) FROM WHS_Plan1 WHERE PlanId = @id", new { id }, tx);
-                var status = sisaTotal <= 0.0001m ? "Selesai" : "Proses";
+                // SPBB titipan: tidak ada qty rencana -> tetap Proses (bisa beberapa kontainer), Admin menutup di CMS
+                var status = tt ? "Proses" : sisaTotal <= 0.0001m ? "Selesai" : "Proses";
                 await db.ExecuteAsync("UPDATE WHS_Plan SET Status = @s WHERE PlanId = @id", new { s = status, id }, tx);
                 await Audit.Write(db, tx, u, ctx, "PLAN_SIMPAN", objType, null, $"{pl.PlanNo} penerimaan ke-{ke} {r.Lines.Count} baris {docs.Count} dokumen");
                 await tx.CommitAsync();

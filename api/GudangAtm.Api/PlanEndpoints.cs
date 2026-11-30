@@ -47,7 +47,8 @@ WHERE dl.DocEntry = @doEntry AND dl.LineNum = @lineNum
     /// SPBB barang titipan: tanpa dokumen ERP (BL/DO). Item, qty, karung, container, palet dan ruangan diisi Admin; tanpa No. BL.
     static async Task<IResult> TerbitTitipan(Func<SqlConnection> dbf, PlanCreateReq r, ClaimsPrincipal u, HttpContext ctx)
     {
-        if (r.Lines is null || r.Lines.Count == 0 || r.Lines.Count > 300) return Bad("Isi minimal satu item (maks 300)");
+        // SPBB titipan: cukup customer pemilik, gudang & ruangan. Item TIDAK diisi di rencana: krani mengisi item saat barang diterima.
+        if ((r.Lines?.Count ?? 0) > 300) return Bad("Maks 300 item");
         if (r.Titipan == false) return Bad("SPBB tanpa dokumen ERP hanya untuk barang titipan");
         if (!TryEta(r.EtaDatang, out var eta)) return Bad("ETA format JJ:MM, contoh 08:30");
         if (r.TglJadwal is { } tg && tg.Date < DateTime.Today) return Bad("Tanggal jadwal tidak boleh sebelum hari ini");
@@ -64,12 +65,12 @@ WHERE dl.DocEntry = @doEntry AND dl.LineNum = @lineNum
             if (titCode is null) return Bad("Barang titipan: customer pemilik wajib dipilih");
             var titName = await db.ExecuteScalarAsync<string?>("SELECT CardName FROM OCRD WHERE CardCode = @c AND CardType = 'C'", new { c = titCode }, tx);
             if (titName is null) return Bad("Customer titipan tidak ada di master customer");
+            // Barang titipan milik customer: tidak memakai PT (pemilik = customer titipan)
             var pt = Clean(r.PtCode);
-            if (pt is null) return Bad("Pilih PT");
-            if (await db.ExecuteScalarAsync<int>(Sql.PtExists, new { ptCode = pt }, tx) == 0) return Bad("PT tidak ada di OPRC");
+            if (pt is not null && await db.ExecuteScalarAsync<int>(Sql.PtExists, new { ptCode = pt }, tx) == 0) return Bad("PT tidak ada di OPRC");
 
             var rows = new List<(PlanLineReq q, string Item, string? Desc, string Room, string? Cont)>();
-            foreach (var l in r.Lines)
+            foreach (var l in r.Lines ?? new())
             {
                 var item = Clean(l.ItemCode);
                 if (item is null) return Bad("Pilih item");
@@ -112,7 +113,7 @@ VALUES (@planId, @line, 'TT', 0, @line, @cont, @item, @desc, @free, @qp, @qp, @q
                 if (!await PunyaAkses(db, tx, k, r.WhsCode)) return Bad("Krani tidak punya akses ke warehouse ini");
                 await db.ExecuteAsync("INSERT WHS_PlanKrani (PlanId, UserId) VALUES (@planId, @k)", new { planId, k }, tx);
             }
-            await Audit.Write(db, tx, u, ctx, "PLAN_TERBIT", "SPBB", planId, $"{no} TITIPAN {titCode} {total:N0} kg ruangan={r.KodeRuangan}");
+            await Audit.Write(db, tx, u, ctx, "PLAN_TERBIT", "SPBB", planId, $"{no} TITIPAN {titCode} {(rows.Count == 0 ? "item diisi krani" : $"{total:N0} kg")} ruangan={r.KodeRuangan}");
             await tx.CommitAsync();
             return Results.Ok(new { planId, planNo = no, warnings = new List<string>() });
         }
@@ -238,14 +239,14 @@ ORDER BY CASE WHEN p.Status IN ('Terbit','Proses','Partial') THEN 0 ELSE 1 END, 
         cms.MapGet("/plan/{id:long}/labels", async (long id, ClaimsPrincipal u) =>
         {
             await using var db = dbf();
-            var h = await db.QueryFirstOrDefaultAsync<(string PlanNo, string Jenis, string WhsCode, string Status, DateTime? TglJadwal, DateTime CreatedAt, string? PtCode, string? PtName)?>(
-                @"SELECT p.PlanNo, p.Jenis, p.WhsCode, p.Status, p.TglJadwal, p.CreatedAt, p.U_IDU_Kode_PT, o.PrcName
+            var h = await db.QueryFirstOrDefaultAsync<(string PlanNo, string Jenis, string WhsCode, string Status, DateTime? TglJadwal, DateTime CreatedAt, string? PtCode, string? PtName, string BaseType)?>(
+                @"SELECT p.PlanNo, p.Jenis, p.WhsCode, p.Status, p.TglJadwal, p.CreatedAt, p.U_IDU_Kode_PT, ISNULL(o.PrcName, p.CardNameTitipan), p.BaseType
                   FROM WHS_Plan p LEFT JOIN OPRC o ON o.PrcCode = p.U_IDU_Kode_PT WHERE p.PlanId = @id", new { id });
             if (h is null) return Results.NotFound(new { message = "Dokumen tidak ditemukan" });
             if (!await PunyaAkses(db, null, u.UserId(), h.Value.WhsCode)) return Results.Forbid();
             if (h.Value.Jenis != "SPBB") return Bad("Label disiapkan Admin hanya untuk SPBB");
             if (h.Value.Status == "Batal") return Bad("SPBB dibatalkan");
-            if (string.IsNullOrWhiteSpace(h.Value.PtCode)) return Results.Json(new { message = "Label belum bisa dicetak: PT SPBB belum diisi" }, statusCode: 409);
+            if (string.IsNullOrWhiteSpace(h.Value.PtCode) && h.Value.BaseType != "TT") return Results.Json(new { message = "Label belum bisa dicetak: PT SPBB belum diisi" }, statusCode: 409);
             var tgl = (h.Value.TglJadwal ?? h.Value.CreatedAt).Date;
             var lines = await db.QueryAsync<(int PlanLine, string ItemCode, string? Dscription, string? BrandName, string? KodeRuangan, string? ContainerNo, decimal QtyPlan, decimal? Qty2Plan, int? PaletPlan, string? NoLot)>(
                 "SELECT PlanLine, ItemCode, Dscription, BrandName, KodeRuangan, ContainerNo, QtyPlan, Qty2Plan, PaletPlan, NoLot FROM WHS_Plan1 WHERE PlanId = @id ORDER BY PlanLine", new { id });
@@ -498,11 +499,19 @@ VALUES (@planId, @line, @src, @de, @ln, @cont, @item, @desc, @free, @brand, @siz
         {
             var alasan = (r.Alasan ?? "").Trim();
             var ok = new[] { "Supplier kurang kirim", "Barang rusak/ditolak", "Sisa dibatalkan Admin" };
-            if (!ok.Contains(alasan)) return Bad("Pilih alasan penutupan");
+            if (!ok.Contains(alasan) && alasan != "Penerimaan titipan selesai") return Bad("Pilih alasan penutupan");
             await using var db = dbf();
-            var p = await db.QueryFirstOrDefaultAsync<(string WhsCode, string Status)?>("SELECT WhsCode, Status FROM WHS_Plan WHERE PlanId = @id", new { id });
+            var p = await db.QueryFirstOrDefaultAsync<(string WhsCode, string Status, string BaseType)?>("SELECT WhsCode, Status, BaseType FROM WHS_Plan WHERE PlanId = @id", new { id });
             if (p is null) return Results.NotFound(new { message = "Dokumen tidak ditemukan" });
             if (!await PunyaAkses(db, null, u.UserId(), p.Value.WhsCode)) return Results.Forbid();
+            // SPBB titipan (item diisi krani, tanpa qty rencana): Admin menutup bila penerimaan sudah selesai
+            if (p.Value.BaseType == "TT" && p.Value.Status is "Proses" or "Partial")
+            {
+                if (await db.ExecuteScalarAsync<decimal>("SELECT ISNULL(SUM(QtyDone), 0) FROM WHS_Plan1 WHERE PlanId = @id", new { id }) <= 0) return Bad("Belum ada barang diterima · batalkan saja bila tidak jadi");
+                await db.ExecuteAsync("UPDATE WHS_Plan SET Status = 'Selesai', CloseReason = @a, ClosedBy = @u, ClosedAt = SYSDATETIME() WHERE PlanId = @id", new { id, a = "Penerimaan titipan selesai", u = u.UserId() });
+                await Audit.Safe(db, u, ctx, "PLAN_TUTUP", "PLAN", id, "Penerimaan titipan selesai");
+                return Results.Ok();
+            }
             if (p.Value.Status != "Partial") return Bad("Hanya dokumen Partial yang bisa ditutup sisanya");
             await db.ExecuteAsync("UPDATE WHS_Plan SET Status = 'SelesaiKurang', CloseReason = @a, ClosedBy = @u, ClosedAt = SYSDATETIME() WHERE PlanId = @id", new { id, a = alasan, u = u.UserId() });
             await Audit.Safe(db, u, ctx, "PLAN_TUTUP", "PLAN", id, alasan);
@@ -544,7 +553,7 @@ ORDER BY p.PlanId DESC", new { uid = u.UserId(), jenis = Clean(jenis) }));
         {
             await using var db = dbf();
             var p = await db.QueryFirstOrDefaultAsync(@"SELECT p.PlanId AS planId, p.PlanNo AS planNo, p.Jenis AS jenis, p.WhsCode AS whsCode, p.CardName AS cardName, p.Status AS status,
-                p.KodeRuangan AS kodeRuangan, CAST(COALESCE(p.Titipan, r.Titipan, 0) AS bit) AS titipan, CAST(ISNULL(r.Titipan, 0) AS bit) AS ruanganTitipan, p.CardCodeTitipan AS cardCodeTitipan, p.CardNameTitipan AS cardNameTitipan, p.U_IDU_Kode_PT AS ptCode
+                p.KodeRuangan AS kodeRuangan, CAST(COALESCE(p.Titipan, r.Titipan, 0) AS bit) AS titipan, CAST(ISNULL(r.Titipan, 0) AS bit) AS ruanganTitipan, p.CardCodeTitipan AS cardCodeTitipan, p.CardNameTitipan AS cardNameTitipan, p.U_IDU_Kode_PT AS ptCode, p.BaseType AS baseType
                 FROM WHS_Plan p JOIN WHS_PlanKrani k ON k.PlanId = p.PlanId AND k.UserId = @uid LEFT JOIN WHS_MasterRuangan r ON r.KodeRuangan = p.KodeRuangan WHERE p.PlanId = @id", new { id, uid = u.UserId() });
             if (p is null) return Results.NotFound(new { message = "Dokumen tidak ditemukan atau bukan tugas Anda" });
             var lines = await db.QueryAsync(@"SELECT PlanLine AS planLine, ItemCode AS itemCode, Dscription AS dscription, ContainerNo AS containerNo, BrandName AS brandName, Size AS size, [Type] AS [type], Crop AS crop,

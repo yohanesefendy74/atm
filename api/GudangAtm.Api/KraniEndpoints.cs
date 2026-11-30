@@ -278,7 +278,8 @@ public static class KraniEndpoints
             var h = await db.QueryFirstOrDefaultAsync<DocHeaderRow>(Sql.DocHeader, new { objType, docEntry, bplId = u.BplId(), userId = u.UserId() });
             if (h is null) return Results.NotFound(new { message = "Dokumen tidak ditemukan" });
             var rows = (await db.QueryAsync<LabelLineRow>(Sql.LabelLines, new { objType, docEntry })).ToList();
-            if (string.IsNullOrWhiteSpace(h.PtCode) && rows.Any(x => string.IsNullOrWhiteSpace(x.PtCode)))
+            // barang titipan (BT) milik customer: label tanpa PT, tampilkan nama customer
+            if (string.IsNullOrWhiteSpace(h.PtCode) && h.TrxCode != "BT" && rows.Any(x => string.IsNullOrWhiteSpace(x.PtCode)))
                 return Results.Json(new { message = "Label belum bisa dicetak: PT belum diisi Admin di CMS" }, statusCode: 409);
             var yymmdd = h.DocDate.ToString("yyMMdd");
             var items = rows.Select(r => new
@@ -291,7 +292,7 @@ public static class KraniEndpoints
                 sakPerPalet = r.QtyPalet > 0 ? Math.Ceiling(r.Qty2 / r.QtyPalet) : 0,
                 qtyPalet = (int)r.QtyPalet,
                 r.NoLot,
-                ptName = r.PtName ?? r.PtCode ?? h.PtName ?? h.PtCode,
+                ptName = r.PtName ?? r.PtCode ?? h.PtName ?? h.PtCode ?? (h.TrxCode == "BT" ? h.CardName : null),
                 qr = $"{yymmdd}-{r.ItemCode}-{h.ContainerNo}" + (string.IsNullOrEmpty(r.NoLot) ? "" : $"-L{r.NoLot}"),
             }).ToList();
             return Results.Ok(new

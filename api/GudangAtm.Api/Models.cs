@@ -106,6 +106,7 @@ public class DocHeaderRow
     public string? PtCode { get; set; }
     public string? PtName { get; set; }
     public string? DocStatus { get; set; }
+    public string? CardName { get; set; }
 }
 
 public class StockCardRow
