@@ -154,8 +154,26 @@ app.UseExceptionHandler(e => e.Run(async ctx =>
         await ctx.Response.WriteAsJsonAsync(new { message = sx.Errors.Count > 0 ? sx.Errors[0].Message : sx.Message });
         return;
     }
+    // Kode singkat di pesan + detail di file log server: C:\GudangAtm\api\logs\error-yyyyMMdd.log (folder logs tidak tersentuh update)
+    var kode = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3));
+    try
+    {
+        var dir = Path.Combine(AppContext.BaseDirectory, "logs");
+        Directory.CreateDirectory(dir);
+        await File.AppendAllTextAsync(Path.Combine(dir, $"error-{DateTime.Now:yyyyMMdd}.log"),
+            $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {kode} {ctx.Request.Method} {ctx.Request.Path} user={ctx.User.FindFirst("ucode")?.Value}\n{ex}\n\n");
+    }
+    catch { /* log file gagal: tetap ada di Event Viewer */ }
+    ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("GudangAtm.Error").LogError(ex, "Error {Kode} {Path}", kode, ctx.Request.Path);
     ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
-    await ctx.Response.WriteAsJsonAsync(new { message = "Terjadi kesalahan di server. Hubungi IT bila berulang." });
+    // Struktur / hak database belum sesuai versi API (skrip SQL terbaru belum dijalankan / GRANT kurang)
+    var dbBelum = ex is Microsoft.Data.SqlClient.SqlException q && q.Number is 207 or 208 or 2812 or 229 or 230;
+    await ctx.Response.WriteAsJsonAsync(new
+    {
+        message = dbBelum
+            ? $"Database belum sesuai versi aplikasi (kode {kode}). IT: jalankan update-api.ps1 -Sql dan GRANT untuk gudang_app."
+            : $"Terjadi kesalahan di server (kode {kode}). Hubungi IT bila berulang.",
+    });
 }));
 
 if (requireHttps)

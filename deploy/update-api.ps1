@@ -16,6 +16,7 @@
    .\update-api.ps1 -Paksa               # publish ulang walau kode tidak berubah
    .\update-api.ps1 -Restart             # hanya restart service + cek health
    .\update-api.ps1 -Rollback            # kembali ke cadangan terakhir
+   .\update-api.ps1 -Log                 # tampilkan error API terakhir (kode di pesan "Terjadi kesalahan di server (kode ...)")
    .\update-api.ps1 -Diagnosa            # jalankan versi gagal terakhir di konsol 20 detik untuk melihat error start-up
 
  Rahasia (connection string, JWT, password sertifikat) TIDAK ada di file ini; tersimpan di pengaturan service (langkah 03).
@@ -33,7 +34,8 @@ param(
     [switch]$Paksa,
     [switch]$Restart,
     [switch]$Rollback,
-    [switch]$Diagnosa
+    [switch]$Diagnosa,
+    [switch]$Log
 )
 $ErrorActionPreference = 'Stop'
 $root   = 'C:\GudangAtm'
@@ -105,6 +107,13 @@ function Restore-Last {
 try {
     # ---------------------------------------------------------------- mode singkat
     if ($Rollback) { Restore-Last; return }
+    if ($Log) {
+        $f = Get-ChildItem "$out\logs" -Filter 'error-*.log' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+        if (-not $f) { Ok 'Belum ada error tercatat di api\logs.'; return }
+        Info "Error terakhir: $($f.FullName)"
+        Get-Content $f.FullName -Tail 120
+        return
+    }
     if ($Diagnosa) {
         # Jalankan exe di konsol dengan environment service (rahasia tidak ditampilkan), tampilkan output start-up
         $dir = if (Test-Path "$root\gagal\GudangAtm.Api.exe") { "$root\gagal" } else { $out }
