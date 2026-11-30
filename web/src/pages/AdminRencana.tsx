@@ -89,6 +89,13 @@ export function PlanNew() {
     .map((r) => ({ value: r.kodeRuangan, label: `${r.kodeRuangan} · ${r.namaRuangan}${r.titipan ? ' (ruangan titipan)' : ''}` }));
   const paletOpts = paletList.filter((p) => p.aktif).map((p) => ({ value: p.paletCode, label: `${p.paletCode} · ${p.beratKg} kg` }));
 
+  // Alasan tombol Terbitkan belum aktif (ditampilkan di samping tombol)
+  const kurang = !whs ? 'Pilih gudang'
+    : tt && !titipanCard ? 'Pilih customer titipan'
+    : !tt && !docs.length ? `Pilih dokumen ${jenis === 'SPBB' ? 'BL / DO' : 'SO'}`
+    : !ruang ? (tt && roomOpts.length === 0 ? 'Gudang ini belum punya ruangan titipan aktif (Master Data · Ruangan)' : tt ? 'Pilih ruangan titipan' : 'Pilih ruangan dokumen')
+    : null;
+
   async function terbit() {
     if (tt) {
       // SPBB titipan: cukup customer pemilik + gudang + ruangan; item & PT tidak diisi di rencana (item diisi krani saat barang diterima)
@@ -116,7 +123,9 @@ export function PlanNew() {
   }
 
   return (
-    <Page eyebrow="Admin" title="Terbitkan SPBB / SPMB" accent="ink" backTo="/admin/plan" footer={<button className="btn" disabled={busy || (tt ? !titipanCard : !docs.length) || !ruang} onClick={terbit}>Terbitkan</button>}>
+    <Page eyebrow="Admin" title="Terbitkan SPBB / SPMB" accent="ink" backTo="/admin/plan"
+      footerNote={kurang ?? undefined}
+      footer={<button className="btn" disabled={busy || !!kurang} onClick={terbit}>Terbitkan</button>}>
       <div className="card stack">
         <div className="chips">{(['SPBB', 'SPMB'] as const).map((j) => <button key={j} className="chip" aria-pressed={jenis === j} onClick={() => { setJenis(j); setSrc(j === 'SPBB' ? 'BL' : 'SO'); setDocs([]); setFound([]); }}>{j}</button>)}</div>
         <SearchSelect options={whsOpts(wh.data)} value={whs} onChange={pilihWhs} placeholder="Cari & pilih gudang" />
