@@ -236,16 +236,17 @@ ORDER BY s.WhsCode, s.KodeRuangan";
 
     public const string StockCard = @"
 SELECT  h.DocDate AS docDate, h.ObjType AS objType, h.DocEntry AS docEntry, h.TrxCode AS trxCode,
-        h.ContainerNo AS containerNo, d.KodeRuangan AS kodeRuangan,
+        COALESCE(d.ContainerNo, h.ContainerNo) AS containerNo, d.KodeRuangan AS kodeRuangan,
         COALESCE(NULLIF(d.NoBL, ''), CASE WHEN d.flags = 1 THEN NULLIF(h.U_NoBL, '') END) AS noBL, d.flags AS flag,
         d.qty * d.flags AS kg, d.Qty2 * d.flags AS sak, d.QtyPalet * d.flags AS palet
 FROM    OKRN h
 JOIN    KRN1 d ON d.ObjType = h.ObjType AND d.DocEntry = h.DocEntry
 WHERE   h.DocStatus = 'C' AND h.BPLId = @bplId AND d.ItemCode = @itemCode
   AND   (@whsCode IS NULL OR h.WhsCode = @whsCode) AND (@state IS NULL OR h.WhsCode IN (SELECT ws.WhsCode FROM OWHS ws WHERE ws.State = @state))
-  AND   (@containerNo IS NULL OR h.ContainerNo = @containerNo)
+  AND   (@containerNo IS NULL OR ISNULL(COALESCE(d.ContainerNo, h.ContainerNo), '') = @containerNo)
   AND   (@ruangan IS NULL OR d.KodeRuangan = @ruangan)
   AND   (@bl IS NULL OR COALESCE(NULLIF(d.NoBL, ''), CASE WHEN d.flags = 1 THEN NULLIF(h.U_NoBL, '') END) = @bl)
+  AND   (@lot IS NULL OR ISNULL(d.NoLot, '') = @lot)
   AND   EXISTS (SELECT 1 FROM USR9 a WHERE a.UserId = @userId AND a.WhsCode = h.WhsCode)
 ORDER BY h.DocDate, h.DocEntry, d.LineNum";
 

@@ -13,6 +13,7 @@ import OutboundNew from './pages/Outbound';
 import LabelPrint, { PlanLabelPrint } from './pages/Labels';
 import { KpiReport, ReportsMenu, StockCardReport, StockContainerReport, StockItemReport, StockRuanganReport } from './pages/Reports';
 import { CmsDetail, CmsList } from './pages/Cms';
+import CekPalet from './pages/CekPalet';
 import { OpnameDetail, OpnameList, OpnameRakLabels } from './pages/Opname';
 
 function Forbidden() {
@@ -45,6 +46,7 @@ function route(path: string, isAdmin: boolean): ReactNode {
   if (pl) return isAdmin ? <PlanLabelPrint planId={pl.id} /> : <Forbidden />;
   const pp = match('/admin/plan/:id', path);
   if (pp) return isAdmin ? <PlanDetail id={pp.id} /> : <Forbidden />;
+  if (path === '/scan') return <CekPalet />;
   if (path === '/admin/opname') return isAdmin ? <OpnameList /> : <Forbidden />;
   const ob = match('/admin/opname/:id/barcode', path);
   if (ob) return isAdmin ? <OpnameRakLabels id={ob.id} /> : <Forbidden />;
@@ -150,7 +152,7 @@ function Shell({ path, on, outActive, isAdmin, user, logout }: {
           <Icon name="in" size={22} />
           Inbound
         </Link>
-        <Link to="/outbound/new" className="scan" label="Scan QR palet">
+        <Link to="/scan" className="scan" label="Scan QR palet: cek stok & mutasi">
           <Icon name="scan" size={26} />
         </Link>
         <Link to={isAdmin ? '/cms' : '/outbound'} className="out" current={isAdmin ? on('/cms') : outActive}>

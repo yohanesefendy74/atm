@@ -353,11 +353,12 @@ public static class KraniEndpoints
             return Results.Ok(await db.QueryAsync(Sql.StockPerContainer, new { bplId = u.BplId(), userId = u.UserId(), whsCode = Whs(whsCode), state = State(whsCode), ruangan = Empty(ruangan), bl = Empty(bl) }));
         });
 
-        api.MapGet("/reports/stock-card", async (string itemCode, string? whsCode, string? containerNo, string? ruangan, string? bl, ClaimsPrincipal u) =>
+        // lot: '' = label lama tanpa lot, null = semua lot
+        api.MapGet("/reports/stock-card", async (string itemCode, string? whsCode, string? containerNo, string? ruangan, string? bl, string? lot, ClaimsPrincipal u) =>
         {
             await using var db = dbf();
             var rows = (await db.QueryAsync<StockCardRow>(Sql.StockCard,
-                new { bplId = u.BplId(), userId = u.UserId(), itemCode, whsCode = Whs(whsCode), state = State(whsCode), containerNo = Empty(containerNo), ruangan = Empty(ruangan), bl = Empty(bl) })).ToList();
+                new { bplId = u.BplId(), userId = u.UserId(), itemCode, whsCode = Whs(whsCode), state = State(whsCode), containerNo = Empty(containerNo), ruangan = Empty(ruangan), bl = Empty(bl), lot = Empty(lot) })).ToList();
             decimal kg = 0, sak = 0, pal = 0;
             foreach (var r in rows)
             {
