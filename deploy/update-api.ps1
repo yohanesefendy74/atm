@@ -42,9 +42,9 @@ $root   = 'C:\GudangAtm'
 $src    = "$root\src\gudang-atm"
 $out    = "$root\api"
 $backup = "$root\backup"
-$log    = "$root\logs\update-$(Get-Date -Format yyyyMMdd-HHmmss).log"
+$logFile = "$root\logs\update-$(Get-Date -Format yyyyMMdd-HHmmss).log"
 New-Item -ItemType Directory -Force -Path "$root\logs", $backup | Out-Null
-Start-Transcript -Path $log -Append | Out-Null
+Start-Transcript -Path $logFile -Append | Out-Null
 
 function Info($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Ok($m)   { Write-Host "    $m" -ForegroundColor Green }
@@ -265,7 +265,7 @@ try {
 }
 catch {
     Write-Host "GAGAL: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "Log: $log" -ForegroundColor Yellow
+    Write-Host "Log: $logFile" -ForegroundColor Yellow
     exit 1
 }
 finally {
